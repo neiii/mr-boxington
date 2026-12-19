@@ -3035,6 +3035,65 @@ fn a_debug_native_program_caches_its_pdb() {
     );
 }
 
+/// rustc passes `/DEBUG` to every MSVC link, so `link.exe` writes a PDB beside
+/// the program even at `debuginfo=0`. Left out of the entry, a hit restored the
+/// program beside whatever PDB the last real link there wrote, and anything
+/// reading it named frames after another build's functions. Only a
+/// `/DEBUG:NONE` link argument stops the PDB; everywhere else the debuginfo
+/// flags decide, as before.
+#[test]
+fn an_msvc_link_caches_its_pdb_unless_it_passes_debug_none() {
+    let working_dir = workspace();
+    let link = |extra: &[&str]| {
+        let mut arguments = vec![
+            "--crate-name=widget",
+            "--test",
+            "--emit=dep-info,link",
+            "--out-dir=target/debug/deps",
+        ];
+        arguments.extend_from_slice(extra);
+        arguments.push("src/lib.rs");
+        args(&arguments)
+    };
+    let caches_pdb = |extra: &[&str]| {
+        RustcInvocation::parse_with(&link(extra), native_links())
+            .unwrap()
+            .outputs(&working_dir)
+            .unwrap()
+            .files
+            .iter()
+            .any(|path| path.extension().is_some_and(|ext| ext == "pdb"))
+    };
+    let msvc = cfg!(target_env = "msvc");
+
+    for extra in [&[][..], &["-Cdebuginfo=0"], &["-Cdebuginfo=none"]] {
+        assert_eq!(caches_pdb(extra), msvc, "{extra:?} (msvc: {msvc})");
+    }
+    for extra in [&["-g"][..], &["-Cdebuginfo=2"], &["-Cdebuginfo=0", "-g"]] {
+        assert_eq!(caches_pdb(extra), cfg!(windows), "{extra:?}");
+    }
+
+    for flag in [
+        "-Clink-arg=/DEBUG:NONE",
+        "-Clink-arg=-debug:none",
+        "-Clink-args=/STACK:8000000 /DEBUG:NONE",
+    ] {
+        if !msvc {
+            // Another host hands this to a linker that reads it as a file.
+            assert_eq!(
+                RustcInvocation::parse_with(&link(&["-g", flag]), native_links()),
+                Err(BypassReason::UnmodeledLinkArgument(
+                    flag.strip_prefix("-C").unwrap().into()
+                )),
+                "{flag} must still bypass off MSVC"
+            );
+            continue;
+        }
+        assert!(!caches_pdb(&[flag]), "{flag}");
+        assert!(!caches_pdb(&["-g", flag]), "{flag} with -g");
+    }
+}
+
 /// rustc without `--target` links for the host by construction, which is the
 /// only linker this adapter can identify. Naming the host triple explicitly is
 /// not the same statement, so it is not assumed to be one.
@@ -3891,8 +3950,8 @@ fn msvc_exports_are_keyed_on_a_native_executable() {
     }
 }
 
-/// The grammar behind that: a number after `/STACK:` and `/Brepro`, with the
-/// case and the `-` spelling the linker itself accepts.
+/// The grammar behind that: a number after `/STACK:`, `/Brepro`, and
+/// `/DEBUG:NONE`, with the case and the `-` spelling the linker itself accepts.
 #[test]
 fn msvc_link_option_grammar_is_closed() {
     for modeled in [
@@ -3902,6 +3961,8 @@ fn msvc_link_option_grammar_is_closed() {
         "/Brepro",
         "/BREPRO",
         "-brepro",
+        "/DEBUG:NONE",
+        "-debug:none",
     ] {
         assert!(msvc_option_reads_no_file(modeled), "{modeled}");
     }
@@ -3919,6 +3980,9 @@ fn msvc_link_option_grammar_is_closed() {
         "/STACK:C:\\file",
         "/Brepro:NO",
         "/DEBUG",
+        "/DEBUG:FULL",
+        "/DEBUG:NONE,x",
+        "DEBUG:NONE",
         "/OUT:foo.exe",
         "@response.rsp",
     ] {

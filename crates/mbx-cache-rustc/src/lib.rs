@@ -657,6 +657,27 @@ impl RustcInvocation {
         if !cfg!(windows) || !self.links_natively() {
             return false;
         }
+        // rustc passes `/DEBUG` to every MSVC link, whatever `-C debuginfo`
+        // or `-C strip` says, so the linker writes a PDB of the prebuilt
+        // standard library's line tables even at `debuginfo=0`. Only a
+        // `/DEBUG:NONE` after it stops that.
+        if cfg!(target_env = "msvc") {
+            return !self.arguments.iter().any(|argument| {
+                let Argument::Plain(value) = argument else {
+                    return false;
+                };
+                let Some(option) = value.strip_prefix("--codegen=") else {
+                    return false;
+                };
+                match option.split_once('=') {
+                    Some(("link-arg", value)) => msvc_option_disables_pdb(value),
+                    Some(("link-args", value)) => {
+                        value.split_ascii_whitespace().any(msvc_option_disables_pdb)
+                    }
+                    _ => false,
+                }
+            });
+        }
         let mut enabled = false;
         for argument in &self.arguments {
             let Argument::Plain(value) = argument else {
@@ -2858,7 +2879,8 @@ fn linker_thread_count_is_modeled(link_output: LinkOutput, value: &str) -> bool 
 /// compiled against it misses too.
 ///
 /// Only spellings whose grammar is closed are listed: a number after
-/// `/STACK:`, `/Brepro`, which makes the link reproducible, and, where
+/// `/STACK:`, `/Brepro`, which makes the link reproducible, `/DEBUG:NONE`,
+/// which stops the linker writing a PDB, and, where
 /// `exports_are_modeled`, a symbol named by `/EXPORT:`. Anything else (`/DEF:`,
 /// `/MANIFESTINPUT:`, `/LIBPATH:`, a bare file name) can name a file the key
 /// never hashes, so it still bypasses.
@@ -2971,6 +2993,9 @@ fn msvc_export_reads_no_file(option: &str) -> bool {
 /// The linker takes `-` for `/` and ignores the case of option names, and so
 /// does this.
 fn msvc_option_reads_no_file(option: &str) -> bool {
+    if msvc_option_disables_pdb(option) {
+        return true;
+    }
     let Some(option) = option.strip_prefix(['/', '-']) else {
         return false;
     };
@@ -2989,6 +3014,15 @@ fn msvc_option_reads_no_file(option: &str) -> bool {
     name.eq_ignore_ascii_case("stack")
         && sizes.split(',').count() <= 2
         && sizes.split(',').all(is_size)
+}
+
+/// Whether an MSVC linker option is `/DEBUG:NONE`, which overrides the
+/// `/DEBUG` rustc passes to every link so the linker writes no PDB. Like
+/// [`msvc_option_reads_no_file`], it takes `-` for `/` and any case.
+fn msvc_option_disables_pdb(option: &str) -> bool {
+    option
+        .strip_prefix(['/', '-'])
+        .is_some_and(|option| option.eq_ignore_ascii_case("debug:none"))
 }
 
 fn compiler_bundled_wasm_target(target: &str) -> bool {

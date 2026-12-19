@@ -270,6 +270,11 @@ they enter the key as text:
   not reproducible, so each rebuilt proc-macro DLL would hash differently and
   make every crate that uses it miss. Other options, such as `/DEF:` or
   `/LIBPATH:`, can name a file and still bypass.
+- **Windows MSVC:** `-C link-arg=/DEBUG:NONE`. rustc passes `/DEBUG` to every
+  MSVC link, whatever `-C debuginfo` says, so `link.exe` writes `NAME.pdb`
+  beside the program even at `debug = 0`, and mbx stores and restores it with
+  the program. `/DEBUG:NONE` is the only way to stop it, and a link that
+  passes it is stored without one.
 - **Windows MSVC, executables linked by `link.exe`:**
   `-C link-arg=/EXPORT:<symbol>`, with the optional `=<internal name>`,
   `@<ordinal>`, `NONAME`, `DATA`, and `PRIVATE` parts. A build script that
