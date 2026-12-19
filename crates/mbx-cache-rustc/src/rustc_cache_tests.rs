@@ -2996,9 +2996,15 @@ fn a_native_program_uses_the_host_executable_name() {
     };
     let linked = working_dir.join("target/debug/deps").join(name);
 
+    let mut expected = vec![linked.clone()];
+    if cfg!(target_env = "msvc") {
+        // rustc passes `/DEBUG` to every MSVC link, so a PDB sits beside it.
+        expected.push(linked.with_extension("pdb"));
+    }
+
     let outputs = invocation.outputs(&working_dir).unwrap();
 
-    assert_eq!(outputs.files, vec![linked.clone()]);
+    assert_eq!(outputs.files, expected);
     assert!(outputs.is_executable(&linked));
     assert!(invocation.links_natively());
 }
@@ -3548,27 +3554,30 @@ fn linked_proc_macro_uses_the_native_link_tier() {
     )
     .unwrap();
 
+    let library = absolute(&[
+        "workspace",
+        "target",
+        "debug",
+        "deps",
+        &format!(
+            "{}widget{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        ),
+    ]);
+    let mut expected = BTreeSet::from([
+        library.clone(),
+        absolute(&["workspace", "target", "debug", "deps", "libwidget.rmeta"]),
+    ]);
+    if cfg!(target_env = "msvc") {
+        // rustc passes `/DEBUG` to every MSVC link, so a PDB sits beside it.
+        expected.insert(library.with_extension("pdb"));
+    }
+
     assert!(invocation.links_natively());
     assert_eq!(
         invocation.outputs(&absolute(&["workspace"])).unwrap().files,
-        [
-            absolute(&[
-                "workspace",
-                "target",
-                "debug",
-                "deps",
-                &format!(
-                    "{}widget{}",
-                    std::env::consts::DLL_PREFIX,
-                    std::env::consts::DLL_SUFFIX
-                ),
-            ]),
-            absolute(&["workspace", "target", "debug", "deps", "libwidget.rmeta"]),
-        ]
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>()
+        expected.into_iter().collect::<Vec<_>>()
     );
 }
 
